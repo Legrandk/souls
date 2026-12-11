@@ -35,9 +35,11 @@ At first launch, enter your Soulseek username and password and choose a download
 - `c` — open configuration to edit account details and the download directory
 - Up/Down or `j`/`k` — select a result
 - Enter or `d` — queue the selected file
+- `t` — open transfers; `Esc` or `t` returns to search
+- Page Up/Down and Home/End — navigate search results or transfers
 - `q` — quit
 
-Search results appear above the live downloads list. The downloads list shows transfer state, bytes, percent complete, speed, peer, and remote path.
+Search results show shortened display paths, with transfer states indicated by color and markers. The file inspector shows the selected file's original remote path, size, peer, available metadata and transfer status. The footer summarizes transfers; press `t` to browse the complete live list. Repeated queue requests for the same peer and remote path are ignored.
 
 The configuration screen saves the Soulseek username and password and reconnects with them. The username is stored in the app config; the password is stored in the system Keychain when available. The download directory is applied to newly queued downloads immediately. Existing transfers keep their current destination.
 
