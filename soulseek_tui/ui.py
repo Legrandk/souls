@@ -4,52 +4,148 @@ import asyncio
 import curses
 import time
 from concurrent.futures import Future
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from .config import get_password, save_config, set_password
-from .models import SearchHit, TransferView, format_size, format_transfer
+from .models import SearchHit, TransferView, format_size, format_transfer, short_path, file_key, transfer_group
 
 
 def _write(window, y: int, x: int, text: str, width: int, attr: int = 0) -> None:
     height, screen_width = window.getmaxyx()
-    if y < height and x < screen_width - 1:
+    if 0 <= y < height and 0 <= x < screen_width - 1 and width > 0:
         try:
             window.addnstr(y, x, text, min(width, screen_width - x - 1), attr)
         except curses.error:
             pass
 
 
-def _draw(
-    window,
-    status: str,
-    query: str,
-    input_mode: bool,
-    hits: list[SearchHit],
-    selected: int,
-    transfers: list[TransferView],
-    scroll: int,
-) -> None:
+def _capacity(height: int) -> int:
+    return max(1, height - 12) if height >= 14 else max(1, height - 5)
+
+
+def _viewport(selected: int, scroll: int, count: int, capacity: int) -> tuple[int, int]:
+    selected = min(max(0, selected), max(0, count - 1))
+    scroll = min(max(0, scroll), max(0, count - capacity))
+    return selected, max(0, min(selected, max(scroll, selected - capacity + 1)))
+
+
+def _move(key: int, selected: int, capacity: int, count: int) -> int:
+    if key in (curses.KEY_UP, ord("k")):
+        selected -= 1
+    elif key in (curses.KEY_DOWN, ord("j")):
+        selected += 1
+    elif key == curses.KEY_PPAGE:
+        selected -= capacity
+    elif key == curses.KEY_NPAGE:
+        selected += capacity
+    elif key == curses.KEY_HOME:
+        selected = 0
+    elif key == curses.KEY_END:
+        selected = count - 1
+    return min(max(0, selected), max(0, count - 1))
+
+
+_NAV_KEYS = (curses.KEY_UP, curses.KEY_DOWN, ord("j"), ord("k"),
+             curses.KEY_PPAGE, curses.KEY_NPAGE, curses.KEY_HOME, curses.KEY_END)
+
+
+def _init_colors() -> None:
+    try:
+        if curses.has_colors():
+            curses.start_color()
+            background = curses.COLOR_BLACK
+            try:
+                curses.use_default_colors()
+                background = -1
+            except curses.error:
+                pass
+            for index, color in enumerate((curses.COLOR_GREEN, curses.COLOR_CYAN,
+                                           curses.COLOR_RED, curses.COLOR_YELLOW), 1):
+                curses.init_pair(index, color, background)
+    except curses.error:
+        pass
+
+
+def _state_attr(state: str) -> int:
+    group = transfer_group(state)
+    index = {"completed": 1, "active": 2, "failed": 3, "queued": 4}.get(group, 0)
+    try:
+        return curses.color_pair(index) if index and curses.has_colors() else 0
+    except curses.error:
+        return 0
+
+
+def _summary(transfers: list[TransferView]) -> str:
+    groups = [transfer_group(t.state) for t in transfers]
+    return " · ".join(f"{groups.count(g)} {g}" for g in
+                      ("active", "queued", "completed", "failed", "other") if g != "other" or g in groups)
+
+
+def _transfer_line(t: TransferView, width: int) -> str:
+    prefix = format_transfer(t).removesuffix(t.filename)
+    if len(prefix) >= width - 8:
+        prefix = f"{t.state} {t.username}: "
+        prefix = prefix[:max(0, width // 2)]
+    return prefix + short_path(t.filename, width - len(prefix))
+
+
+def _draw(window, status, query, input_mode, hits, selected, transfers, scroll, pending=None):
     window.erase()
     height, width = window.getmaxyx()
     _write(window, 0, 0, f"Soulseek TUI  |  {status}", width, curses.A_BOLD)
-    prompt = f"Search: {query}{'_' if input_mode else ''}" if input_mode else "/ search   ↑/↓ select   Enter download   c config   q quit"
+    prompt = f"Search: {query}_" if input_mode else "/ search  ↑/↓ select  Enter download  t transfers  c config  q quit"
     _write(window, 1, 0, prompt, width)
-    _write(window, 3, 0, f"SEARCH RESULTS ({len(hits)})", width, curses.A_BOLD)
+    capacity = _capacity(height)
+    _write(window, 3, 0, f"SEARCH RESULTS ({len(hits)})  {selected + 1 if hits else 0}/{len(hits)}", width, curses.A_BOLD)
+    by_key = {file_key(t): t for t in transfers}
+    for index, hit in enumerate(hits[scroll:scroll + capacity]):
+        current = scroll + index == selected
+        transfer = by_key.get(file_key(hit))
+        state = transfer.state if transfer else "QUEUED" if pending and file_key(hit) in pending else ""
+        marker = {"completed": "+", "active": "v", "failed": "!", "queued": "*"}.get(transfer_group(state), "~" if state else " ")
+        prefix = f"{'>' if current else ' '}{marker} {hit.username[:18]:<18} {format_size(hit.filesize):>9}  "
+        if len(prefix) >= width - 8:
+            prefix = f"{'>' if current else ' '}{marker} "
+        line = prefix + short_path(hit.filename, width - len(prefix) - 1)
+        _write(window, 4 + index, 0, line, width, _state_attr(state) | (curses.A_REVERSE if current else 0))
+    if height >= 14:
+        row = 4 + capacity
+        _write(window, row, 0, "FILE DETAILS", width, curses.A_BOLD)
+        if hits:
+            hit = hits[selected]
+            p = PureWindowsPath(hit.filename)
+            t = by_key.get(file_key(hit))
+            state = t.state if t else "QUEUED" if pending and file_key(hit) in pending else "AVAILABLE"
+            details = [
+                f"File: {p.name}",
+                f"Path: {hit.filename}",
+                f"User: {hit.username}  |  Size: {format_size(hit.filesize)}  |  Format: {p.suffix.lstrip('.').upper() or '?'}",
+                f"Upload: {format_size(hit.upload_speed) + '/s' if hit.upload_speed is not None else '?'}  |  Free slot: {hit.free_slots if hit.free_slots is not None else '?'}  |  Queue size: {hit.queue_size if hit.queue_size is not None else '?'}",
+                "Metadata: " + ("  |  ".join(f"{k}: {v}" for k, v in hit.attributes) or "Not supplied"),
+                _transfer_line(t, width - 1) if t else f"Status: {state}",
+            ]
+            for offset, line in enumerate(details, 1):
+                _write(window, row + offset, 0, line, width, _state_attr(state) if offset == 6 else 0)
+        else:
+            _write(window, row + 1, 0, "Select a search result to inspect it", width)
+    _write(window, height - 1, 0, f"[t] TRANSFERS ({len(transfers)})  {_summary(transfers)}", width, curses.A_BOLD)
+    window.refresh()
 
-    transfer_heading = max(5, height - min(8, len(transfers) + 2) - 1)
-    result_capacity = max(0, transfer_heading - 4)
-    for index, hit in enumerate(hits[scroll : scroll + result_capacity]):
-        absolute_index = scroll + index
-        prefix = "> " if absolute_index == selected else "  "
-        line = f"{prefix}{hit.username:<18} {format_size(hit.filesize):>9}  {hit.filename}"
-        _write(window, 4 + index, 0, line, width, curses.A_REVERSE if absolute_index == selected else 0)
 
-    _write(window, transfer_heading, 0, f"DOWNLOADS ({len(transfers)})", width, curses.A_BOLD)
-    max_transfers = min(5, height - transfer_heading - 2)
+def _draw_transfers(window, transfers, selected, scroll):
+    window.erase()
+    height, width = window.getmaxyx()
+    _write(window, 0, 0, f"SOULSEEK TUI / TRANSFERS ({len(transfers)})", width, curses.A_BOLD)
+    _write(window, 1, 0, "↑/↓ select  PgUp/PgDn page  Home/End  Esc/t back  q quit", width)
+    _write(window, 2, 0, _summary(transfers), width)
+    capacity = max(1, height - 5)
+    for index, t in enumerate(transfers[scroll:scroll + capacity]):
+        current = scroll + index == selected
+        _write(window, 4 + index, 0, ("> " if current else "  ") + _transfer_line(t, width - 3),
+               width, _state_attr(t.state) | (curses.A_REVERSE if current else 0))
     if not transfers:
-        _write(window, transfer_heading + 1, 0, "No downloads yet", width)
-    for index, transfer in enumerate(transfers[:max_transfers]):
-        _write(window, transfer_heading + 1 + index, 0, format_transfer(transfer), width)
+        _write(window, 4, 0, "No downloads yet", width)
+    _write(window, height - 1, 0, f"{selected + 1 if transfers else 0}/{len(transfers)}", width)
     window.refresh()
 
 
@@ -117,6 +213,8 @@ async def _save_credentials(backend, username: str, password: str) -> tuple[str,
 def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
     curses.curs_set(0)
     window.nodelay(True)
+    window.keypad(True)
+    _init_colors()
     status = "Connecting"
     query = ""
     input_mode = False
@@ -124,6 +222,9 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
     transfers: list[TransferView] = []
     selected = 0
     scroll = 0
+    transfer_selected = transfer_scroll = 0
+    pending = set()
+    download_key = None
     request = None
     search_future: Future | None = None
     read_future: Future | None = None
@@ -182,7 +283,11 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
             transfer_refresh_at = now + 0.5
         if transfer_future is not None and transfer_future.done():
             try:
+                old_key = file_key(transfers[transfer_selected]) if transfers and transfer_selected < len(transfers) else None
                 transfers = transfer_future.result()
+                if old_key is not None:
+                    transfer_selected = next((i for i, t in enumerate(transfers) if file_key(t) == old_key), transfer_selected)
+                pending.difference_update(file_key(t) for t in transfers)
             except Exception as exc:
                 status = f"Transfer update failed: {exc}"
             transfer_future = None
@@ -191,7 +296,9 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
                 download_future.result()
             except Exception as exc:
                 status = f"Download failed: {exc}"
+                pending.discard(download_key)
             download_future = None
+            download_key = None
         if settings_future is not None and settings_future.done():
             try:
                 backend.download_dir = settings_future.result()
@@ -211,7 +318,12 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
                 status = f"Login failed: {exc}"
             account_future = None
 
-        if screen == "settings":
+        height = window.getmaxyx()[0]
+        selected, scroll = _viewport(selected, scroll, len(hits), _capacity(height))
+        transfer_selected, transfer_scroll = _viewport(transfer_selected, transfer_scroll, len(transfers), max(1, height - 5))
+        if screen == "transfers":
+            _draw_transfers(window, transfers, transfer_selected, transfer_scroll)
+        elif screen == "settings":
             _draw_settings(
                 window,
                 status,
@@ -223,7 +335,7 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
                 settings_value,
             )
         else:
-            _draw(window, status, query, input_mode, hits, selected, transfers, scroll)
+            _draw(window, status, query, input_mode, hits, selected, transfers, scroll, pending)
         try:
             raw_key = window.get_wch()
             key = ord(raw_key) if isinstance(raw_key, str) else raw_key
@@ -282,6 +394,13 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
 
         if key in (ord("q"), ord("Q")):
             stopping = True
+        elif screen == "transfers":
+            if key in (27, ord("t"), ord("T")):
+                screen = "main"
+            elif key in _NAV_KEYS:
+                transfer_selected = _move(key, transfer_selected, max(1, window.getmaxyx()[0] - 5), len(transfers))
+        elif screen == "main" and key in (ord("t"), ord("T")):
+            screen = "transfers"
         elif screen == "settings" and key == 27:
             screen = "main"
             status = "Connected" if connected else status
@@ -303,6 +422,8 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
                 connected = False
                 request = None
                 hits = []
+                transfers = []
+                pending.clear()
                 status = "Saving credentials and reconnecting..."
                 account_future = asyncio.run_coroutine_threadsafe(
                     _save_credentials(backend, settings_username, settings_password), loop
@@ -313,20 +434,20 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
                 query = ""
         elif screen == "main" and key in (ord("c"), ord("C")):
             screen = "settings"
-        elif screen == "main" and key in (curses.KEY_UP, ord("k")):
-            selected = max(0, selected - 1)
-            if selected < scroll:
-                scroll = selected
-        elif screen == "main" and key in (curses.KEY_DOWN, ord("j")):
-            selected = min(max(0, len(hits) - 1), selected + 1)
-            transfer_heading = max(5, window.getmaxyx()[0] - min(8, len(transfers) + 2) - 1)
-            capacity = max(1, transfer_heading - 4)
-            if selected >= scroll + capacity:
-                scroll = selected - capacity + 1
-        elif screen == "main" and key in (10, 13, ord("d"), ord("D")) and hits and search_future is None:
+        elif screen == "main" and key in _NAV_KEYS:
+            selected = _move(key, selected, _capacity(window.getmaxyx()[0]), len(hits))
+        elif screen == "main" and key in (10, 13, ord("d"), ord("D")) and hits and connected and search_future is None:
             hit = hits[selected]
-            download_future = asyncio.run_coroutine_threadsafe(backend.download(hit), loop)
-            status = f"Queued: {hit.filename}"
+            identity = file_key(hit)
+            if identity in pending or any(file_key(t) == identity for t in transfers):
+                status = "File already in transfers"
+            elif download_future is not None:
+                status = "Previous queue request still pending"
+            else:
+                pending.add(identity)
+                download_key = identity
+                download_future = asyncio.run_coroutine_threadsafe(backend.download(hit), loop)
+                status = f"Queuing: {PureWindowsPath(hit.filename).name}"
 
     try:
         curses.curs_set(1)
