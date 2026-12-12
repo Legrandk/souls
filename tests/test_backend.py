@@ -67,16 +67,17 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         backend = SoulseekBackend("self", "secret", Path("/tmp/downloads"))
         backend.client = SimpleNamespace(searches=SearchManager(), transfers=TransferManager())
 
+        backend.default_extension = "flac"
         found = await backend.search("song")
         self.assertIs(found, request)
-        self.assertEqual(backend.client.searches.query, "song")
+        self.assertEqual(backend.client.searches.query, "song flac")
         self.assertEqual(await backend.read_search(found), [SearchHit("alice", "song.flac", 500)])
 
         await backend.download(SearchHit("alice", "song.flac", 500))
         self.assertEqual(downloaded, [("alice", "song.flac")])
         self.assertEqual(
             await backend.downloads(),
-            [TransferView("alice", "song.flac", "QUEUED", 0, 500, 0)],
+            [TransferView("alice", "song.flac", "QUEUED", 0, 500, 0, waiting_seconds=0)],
         )
 
 
