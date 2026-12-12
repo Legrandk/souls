@@ -60,3 +60,7 @@ Transfers are grouped by state and the inspector shows available queue and file 
 ### Download organization
 
 By default, new destination paths include the final remote directory (for example `Album/track.flac`). In configuration, select **Organize downloads by folder** and press Enter to toggle between grouped and flat downloads. The preference is saved locally. Existing assigned local paths are not moved; queued transfers without an assigned path use the strategy in effect when the library resolves their destination. Duplicate names are handled by the library's numbering strategy.
+
+### Default search extension
+
+The default extension is `flac`. Change **Default file extension** in Configuration, or clear it to search all formats. Souls appends the default to network searches and checks the actual file suffix locally. A common extension at the end of the query (such as `mp3` or `jpg`) overrides the default; for any custom extension use `.ext` as the final token. The filter is fixed when the search is submitted.
