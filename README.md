@@ -1,4 +1,4 @@
-# Soulseek TUI
+# Souls
 
 A small terminal client for connecting to Soulseek, searching shared files, queuing downloads, and watching download progress.
 
@@ -37,6 +37,8 @@ At first launch, enter your Soulseek username and password and choose a download
 - Enter or `d` — queue the selected file
 - `t` — open transfers; `Esc` or `t` returns to search
 - Page Up/Down and Home/End — navigate search results or transfers
+- `x` — cancel selected transfer (confirmation required; partial data may be deleted)
+- `r` — retry eligible transfer; queued transfers are paused and requeued
 - `q` — quit
 
 Search results show shortened display paths, with transfer states indicated by color and markers. The file inspector shows the selected file's original remote path, size, peer, available metadata and transfer status. The footer summarizes transfers; press `t` to browse the complete live list. Repeated queue requests for the same peer and remote path are ignored.
@@ -52,3 +54,5 @@ Run the standard-library unit tests with:
 ```sh
 python3 -m unittest discover -s tests -v
 ```
+
+Transfers are grouped by state and the inspector shows available queue and file details. STALE indicates at least 12 hours continuously observed in QUEUED during the current session; it is not a server-reported waiting time. Retrying may lose the remote queue position. Completed transfers cannot be cancelled or retried from the UI.
