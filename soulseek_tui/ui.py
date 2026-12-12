@@ -180,24 +180,25 @@ def _draw_settings(
     selected: int,
     editing: bool,
     value: str,
+    organize_downloads: bool = True,
 ) -> None:
     window.erase()
     _, width = window.getmaxyx()
     _write(window, 0, 0, f"Souls / Configuration  |  {status}", width, curses.A_BOLD)
-    values = [username, "*" * len(value) if editing and selected == 1 else "stored in Keychain (hidden)", download_dir]
+    values = [username, "*" * len(value) if editing and selected == 1 else "stored in Keychain (hidden)", download_dir, "ON" if organize_downloads else "OFF"]
     if editing and selected != 1:
         values[selected] = value
-    labels = ["Soulseek username", "Soulseek password", "Download directory"]
+    labels = ["Soulseek username", "Soulseek password", "Download directory", "Organize downloads by folder"]
     for index, (label, field_value) in enumerate(zip(labels, values)):
         row = 2 + index * 2
         prefix = "> " if index == selected else "  "
         _write(window, row, 0, f"{prefix}{label}", width, curses.A_BOLD if index == selected else 0)
         _write(window, row + 1, 2, field_value, width - 2)
     if editing:
-        _write(window, 9, 0, "Type a value, Enter to apply, Esc to cancel", width)
+        _write(window, 11, 0, "Type a value, Enter to apply, Esc to cancel", width)
     else:
-        _write(window, 9, 0, "↑/↓ select   Enter/e edit   s save account and reconnect   Esc return", width)
-        _write(window, 11, 0, "Password changes are stored in the system Keychain.", width)
+        _write(window, 11, 0, "↑/↓ select   Enter/e edit or toggle   s save account and reconnect   Esc return", width)
+        _write(window, 13, 0, "Password changes are stored in the system Keychain.", width)
     window.refresh()
 
 
@@ -208,6 +209,11 @@ async def _save_download_dir(backend, value: str) -> Path:
     await backend.set_download_dir(path)
     save_config(backend.username, path)
     return path
+
+
+async def _save_organize_downloads(backend, enabled: bool) -> None:
+    await backend.set_organize_downloads(enabled)
+    save_config(backend.username, backend.download_dir, organize_downloads=enabled)
 
 
 async def _save_credentials(backend, username: str, password: str) -> tuple[str, bool]:
@@ -263,6 +269,7 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
     settings_editing = False
     settings_value = str(backend.download_dir)
     settings_future: Future | None = None
+    organize_future: Future | None = None
     account_future: Future | None = None
     settings_username = backend.username
     settings_password = ""
@@ -333,6 +340,13 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
                 pending.discard(download_key)
             download_future = None
             download_key = None
+        if organize_future is not None and organize_future.done():
+            try:
+                organize_future.result()
+                status = "Folder organization saved"
+            except Exception as exc:
+                status = f"Could not save setting: {exc}"
+            organize_future = None
         if settings_future is not None and settings_future.done():
             try:
                 backend.download_dir = settings_future.result()
@@ -367,6 +381,7 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
                 settings_selected,
                 settings_editing,
                 settings_value,
+                backend.organize_downloads,
             )
         else:
             _draw(window, status, query, input_mode, hits, selected, transfers, scroll, pending)
@@ -470,8 +485,12 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
         elif screen == "settings" and key in (curses.KEY_UP, ord("k")):
             settings_selected = max(0, settings_selected - 1)
         elif screen == "settings" and key in (curses.KEY_DOWN, ord("j")):
-            settings_selected = min(2, settings_selected + 1)
-        elif screen == "settings" and key in (10, 13, ord("e"), ord("E")) and settings_future is None:
+            settings_selected = min(3, settings_selected + 1)
+        elif screen == "settings" and key in (10, 13, ord("e"), ord("E")) and settings_future is None and organize_future is None and account_future is None:
+            if settings_selected == 3:
+                organize_future = asyncio.run_coroutine_threadsafe(
+                    _save_organize_downloads(backend, not backend.organize_downloads), loop)
+                continue
             settings_editing = True
             settings_value = (
                 settings_username
