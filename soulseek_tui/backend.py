@@ -5,7 +5,7 @@ from dataclasses import replace
 from time import monotonic
 from hashlib import sha256
 
-from .config import config_path
+from .config import config_path, load_config
 
 from .models import search_hits, transfer_view, file_key, CANCEL_STATES, RETRY_STATES
 
@@ -17,6 +17,7 @@ class SoulseekBackend:
         self.download_dir = download_dir
         self.client = None
         self._queued_since = {}
+        self.organize_downloads = load_config().get('organize_downloads', True) is not False
 
     async def start(self) -> None:
         from aioslsk.client import SoulSeekClient
@@ -34,8 +35,24 @@ class SoulseekBackend:
         self.client = SoulSeekClient(
             settings, transfer_cache=TransferShelveCache(str(cache_dir))
         )
+        self._apply_naming_strategy()
         await self.client.start()
         await self.client.login()
+
+    def _apply_naming_strategy(self):
+        from aioslsk.naming import DefaultNamingStrategy, NumberDuplicateStrategy
+        from .naming import AlbumDirectoryStrategy
+
+        strategies = [DefaultNamingStrategy()]
+        if self.organize_downloads:
+            strategies.append(AlbumDirectoryStrategy())
+        strategies.append(NumberDuplicateStrategy())
+        self.client.shares.naming_strategies = strategies
+
+    async def set_organize_downloads(self, enabled: bool):
+        self.organize_downloads = enabled
+        if self.client is not None:
+            self._apply_naming_strategy()
 
     async def close(self) -> None:
         if self.client is not None:
