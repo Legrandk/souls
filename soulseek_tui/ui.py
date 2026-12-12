@@ -136,7 +136,7 @@ def _draw_transfers(window, transfers, selected, scroll, message="", confirmatio
     window.erase()
     height, width = window.getmaxyx()
     _write(window, 0, 0, f"Souls / TRANSFERS ({len(transfers)})", width, curses.A_BOLD)
-    _write(window, 1, 0, "↑/↓ select  PgUp/PgDn  Home/End  x cancel  r retry  Esc/t back  q quit", width)
+    _write(window, 1, 0, "↑/↓ select  PgUp/PgDn  Home/End  x cancel  r retry  / search  Esc/t back  q quit", width)
     _write(window, 2, 0, _summary(transfers), width)
     capacity = _capacity(height)
     for index, t in enumerate(transfers[scroll:scroll + capacity]):
@@ -315,6 +315,7 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
                 pending.difference_update(file_key(t) for t in transfers)
             except Exception as exc:
                 status = f"Transfer update failed: {exc}"
+                action_message = status
             transfer_future = None
         if action_future is not None and action_future.done():
             try:
@@ -439,7 +440,12 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
         if key in (ord("q"), ord("Q")):
             stopping = True
         elif screen == "transfers":
-            if key in (27, ord("t"), ord("T")):
+            if key == ord("/"):
+                screen = "main"
+                if connected and search_future is None:
+                    input_mode = True
+                    query = ""
+            elif key in (27, ord("t"), ord("T")):
                 screen = "main"
             elif key in _NAV_KEYS:
                 transfer_selected = _move(key, transfer_selected, _capacity(window.getmaxyx()[0]), len(transfers))
