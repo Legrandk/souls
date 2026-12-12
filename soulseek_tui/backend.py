@@ -1,8 +1,10 @@
 """Adapter between the UI and the aioslsk Soulseek client."""
 
 from pathlib import Path
+from dataclasses import replace
+from time import monotonic
 
-from .models import search_hits, transfer_view
+from .models import search_hits, transfer_view, file_key, CANCEL_STATES, RETRY_STATES
 
 
 class SoulseekBackend:
@@ -11,6 +13,7 @@ class SoulseekBackend:
         self.password = password
         self.download_dir = download_dir
         self.client = None
+        self._queued_since = {}
 
     async def start(self) -> None:
         from aioslsk.client import SoulSeekClient
@@ -28,6 +31,7 @@ class SoulseekBackend:
         if self.client is not None:
             await self.client.stop()
             self.client = None
+        self._queued_since.clear()
 
     async def search(self, query: str):
         return await self.client.searches.search(query)
@@ -39,7 +43,35 @@ class SoulseekBackend:
         await self.client.transfers.download(hit.username, hit.filename)
 
     async def downloads(self):
-        return [transfer_view(item) for item in self.client.transfers.get_downloads()]
+        views = [transfer_view(item) for item in self.client.transfers.get_downloads()]
+        now = monotonic()
+        queued = {file_key(t) for t in views if t.state == "QUEUED"}
+        self._queued_since = {key: self._queued_since.get(key, now) for key in queued}
+        return [replace(t, waiting_seconds=now - self._queued_since[file_key(t)])
+                if file_key(t) in queued else t for t in views]
+
+    async def manage_transfer(self, identity, action, confirmed=False):
+        if action not in ("cancel", "retry"):
+            raise ValueError("Unknown transfer action")
+        manager = self.client.transfers
+        transfer = next((t for t in manager.get_downloads()
+                         if (t.username, t.remote_path) == identity), None)
+        if transfer is None:
+            raise ValueError("Transfer no longer exists")
+        view = transfer_view(transfer)
+        allowed = CANCEL_STATES if action == "cancel" else RETRY_STATES
+        if view.state not in allowed:
+            raise ValueError(f"{action} not available for {view.state}")
+        if action == "cancel":
+            if not confirmed:
+                raise ValueError("Cancellation requires confirmation")
+            await manager.abort(transfer)
+        else:
+            if view.state == "QUEUED":
+                # queue() cannot transition an already queued transfer.
+                await manager.pause(transfer)
+            await manager.queue(transfer)
+        self._queued_since.pop(identity, None)
 
     async def set_download_dir(self, directory: Path) -> None:
         if not str(directory).strip():
