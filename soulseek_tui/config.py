@@ -27,12 +27,16 @@ def load_config() -> dict:
         return {}
 
 
-def save_config(username: str, download_dir: Path) -> None:
+def save_config(username: str, download_dir: Path, organize_downloads: bool | None = None) -> None:
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
+    preferences = load_config()
+    preferences.update(username=username, download_dir=str(download_dir))
+    if organize_downloads is not None:
+        preferences["organize_downloads"] = organize_downloads
     temporary.write_text(
-        json.dumps({"username": username, "download_dir": str(download_dir)}, indent=2),
+        json.dumps(preferences, indent=2),
         encoding="utf-8",
     )
     temporary.chmod(0o600)
