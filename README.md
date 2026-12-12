@@ -56,3 +56,7 @@ python3 -m unittest discover -s tests -v
 ```
 
 Transfers are grouped by state and the inspector shows available queue and file details. STALE indicates at least 12 hours continuously observed in QUEUED during the current session; it is not a server-reported waiting time. Retrying may lose the remote queue position. Completed transfers cannot be cancelled or retried from the UI.
+
+### Download organization
+
+By default, new destination paths include the final remote directory (for example `Album/track.flac`). In configuration, select **Organize downloads by folder** and press Enter to toggle between grouped and flat downloads. The preference is saved locally. Existing assigned local paths are not moved; queued transfers without an assigned path use the strategy in effect when the library resolves their destination. Duplicate names are handled by the library's numbering strategy.
