@@ -6,6 +6,7 @@ from time import monotonic
 from hashlib import sha256
 
 from .config import config_path, load_config
+from .search_filter import normalize_extension, prepare_search, filter_hits
 
 from .models import search_hits, transfer_view, file_key, CANCEL_STATES, RETRY_STATES
 
@@ -17,7 +18,10 @@ class SoulseekBackend:
         self.download_dir = download_dir
         self.client = None
         self._queued_since = {}
-        self.organize_downloads = load_config().get('organize_downloads', True) is not False
+        preferences = load_config()
+        self.organize_downloads = preferences.get('organize_downloads', True) is not False
+        self.default_extension = normalize_extension(preferences.get('default_extension', 'flac'))
+        self._search_extension = ''
 
     async def start(self) -> None:
         from aioslsk.client import SoulSeekClient
@@ -61,10 +65,13 @@ class SoulseekBackend:
         self._queued_since.clear()
 
     async def search(self, query: str):
-        return await self.client.searches.search(query)
+        query, extension = prepare_search(query, self.default_extension)
+        request = await self.client.searches.search(query)
+        self._search_extension = extension
+        return request
 
     async def read_search(self, request):
-        return search_hits(request.results)
+        return filter_hits(search_hits(request.results), self._search_extension)
 
     async def download(self, hit) -> None:
         await self.client.transfers.download(hit.username, hit.filename)
