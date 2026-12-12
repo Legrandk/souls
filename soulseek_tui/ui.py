@@ -7,7 +7,7 @@ from concurrent.futures import Future
 from pathlib import Path, PureWindowsPath
 
 from .config import get_password, save_config, set_password
-from .models import SearchHit, TransferView, format_size, format_transfer, short_path, file_key, transfer_group
+from .models import SearchHit, TransferView, format_size, format_transfer, short_path, file_key, transfer_group, sorted_transfers, waiting_label, is_stale, CANCEL_STATES, RETRY_STATES
 
 
 def _write(window, y: int, x: int, text: str, width: int, attr: int = 0) -> None:
@@ -78,7 +78,7 @@ def _state_attr(state: str) -> int:
 def _summary(transfers: list[TransferView]) -> str:
     groups = [transfer_group(t.state) for t in transfers]
     return " · ".join(f"{groups.count(g)} {g}" for g in
-                      ("active", "queued", "completed", "failed", "other") if g != "other" or g in groups)
+                      ("active", "queued", "completed", "failed", "stopped", "other") if g not in ("other", "stopped") or g in groups)
 
 
 def _transfer_line(t: TransferView, width: int) -> str:
@@ -92,7 +92,7 @@ def _transfer_line(t: TransferView, width: int) -> str:
 def _draw(window, status, query, input_mode, hits, selected, transfers, scroll, pending=None):
     window.erase()
     height, width = window.getmaxyx()
-    _write(window, 0, 0, f"Soulseek TUI  |  {status}", width, curses.A_BOLD)
+    _write(window, 0, 0, f"Souls  |  {status}", width, curses.A_BOLD)
     prompt = f"Search: {query}_" if input_mode else "/ search  ↑/↓ select  Enter download  t transfers  c config  q quit"
     _write(window, 1, 0, prompt, width)
     capacity = _capacity(height)
@@ -132,20 +132,42 @@ def _draw(window, status, query, input_mode, hits, selected, transfers, scroll, 
     window.refresh()
 
 
-def _draw_transfers(window, transfers, selected, scroll):
+def _draw_transfers(window, transfers, selected, scroll, message="", confirmation=None):
     window.erase()
     height, width = window.getmaxyx()
-    _write(window, 0, 0, f"SOULSEEK TUI / TRANSFERS ({len(transfers)})", width, curses.A_BOLD)
-    _write(window, 1, 0, "↑/↓ select  PgUp/PgDn page  Home/End  Esc/t back  q quit", width)
+    _write(window, 0, 0, f"Souls / TRANSFERS ({len(transfers)})", width, curses.A_BOLD)
+    _write(window, 1, 0, "↑/↓ select  PgUp/PgDn  Home/End  x cancel  r retry  Esc/t back  q quit", width)
     _write(window, 2, 0, _summary(transfers), width)
-    capacity = max(1, height - 5)
+    capacity = _capacity(height)
     for index, t in enumerate(transfers[scroll:scroll + capacity]):
         current = scroll + index == selected
-        _write(window, 4 + index, 0, ("> " if current else "  ") + _transfer_line(t, width - 3),
+        prefix = ("> " if current else "  ") + ("STALE " if is_stale(t) else "")
+        _write(window, 4 + index, 0, prefix + _transfer_line(t, width - len(prefix) - 1),
                width, _state_attr(t.state) | (curses.A_REVERSE if current else 0))
     if not transfers:
         _write(window, 4, 0, "No downloads yet", width)
-    _write(window, height - 1, 0, f"{selected + 1 if transfers else 0}/{len(transfers)}", width)
+    if height >= 14 and transfers:
+        t = transfers[selected]
+        p = PureWindowsPath(t.filename)
+        row = 4 + capacity
+        _write(window, row, 0, "TRANSFER DETAILS", width, curses.A_BOLD)
+        progress = f"{format_size(t.transferred)}/{format_size(t.filesize)}"
+        if t.filesize:
+            progress += f" ({min(100, int(100 * t.transferred / t.filesize))}%)"
+        lines = [
+            f"File: {p.name}  |  User: {t.username}",
+            f"Remote path: {t.filename}",
+            f"Local path: {t.local_path or 'Unknown'}",
+            f"Status: {t.state}{' / STALE' if is_stale(t) else ''}  |  Progress: {progress}  |  Speed: {format_size(int(t.speed)) + '/s' if t.state == 'DOWNLOADING' else '—'}",
+            f"Waiting: {waiting_label(t.waiting_seconds)}  |  Queue position: {t.queue_position if t.queue_position is not None else 'Unknown'}  |  Attempts: {t.attempts if t.attempts is not None else 'Unknown'}  |  Remote queued: {t.remotely_queued if t.remotely_queued is not None else 'Unknown'}",
+            f"Reason: {t.reason or '—'}  |  Actions: {'x cancel ' if t.state in CANCEL_STATES else ''}{'r retry' if t.state in RETRY_STATES else ''}",
+        ]
+        for offset, line in enumerate(lines, 1):
+            _write(window, row + offset, 0, line, width, _state_attr(t.state) if offset == 4 else 0)
+    footer = f"{selected + 1 if transfers else 0}/{len(transfers)}  {message}"
+    if confirmation:
+        footer = f"Cancel {PureWindowsPath(confirmation[1]).name}? Partial data may be deleted. y confirm / Esc no"
+    _write(window, height - 1, 0, footer, width, curses.A_BOLD)
     window.refresh()
 
 
@@ -161,7 +183,7 @@ def _draw_settings(
 ) -> None:
     window.erase()
     _, width = window.getmaxyx()
-    _write(window, 0, 0, f"Configuration  |  {status}", width, curses.A_BOLD)
+    _write(window, 0, 0, f"Souls / Configuration  |  {status}", width, curses.A_BOLD)
     values = [username, "*" * len(value) if editing and selected == 1 else "stored in Keychain (hidden)", download_dir]
     if editing and selected != 1:
         values[selected] = value
@@ -225,6 +247,9 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
     transfer_selected = transfer_scroll = 0
     pending = set()
     download_key = None
+    action_future = None
+    action_message = ""
+    confirmation = None
     request = None
     search_future: Future | None = None
     read_future: Future | None = None
@@ -284,13 +309,21 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
         if transfer_future is not None and transfer_future.done():
             try:
                 old_key = file_key(transfers[transfer_selected]) if transfers and transfer_selected < len(transfers) else None
-                transfers = transfer_future.result()
+                transfers = sorted_transfers(transfer_future.result())
                 if old_key is not None:
                     transfer_selected = next((i for i, t in enumerate(transfers) if file_key(t) == old_key), transfer_selected)
                 pending.difference_update(file_key(t) for t in transfers)
             except Exception as exc:
                 status = f"Transfer update failed: {exc}"
             transfer_future = None
+        if action_future is not None and action_future.done():
+            try:
+                action_future.result()
+                action_message = "Transfer updated"
+                transfer_refresh_at = 0
+            except Exception as exc:
+                action_message = f"Transfer action failed: {exc}"
+            action_future = None
         if download_future is not None and download_future.done():
             try:
                 download_future.result()
@@ -320,9 +353,9 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
 
         height = window.getmaxyx()[0]
         selected, scroll = _viewport(selected, scroll, len(hits), _capacity(height))
-        transfer_selected, transfer_scroll = _viewport(transfer_selected, transfer_scroll, len(transfers), max(1, height - 5))
+        transfer_selected, transfer_scroll = _viewport(transfer_selected, transfer_scroll, len(transfers), _capacity(height))
         if screen == "transfers":
-            _draw_transfers(window, transfers, transfer_selected, transfer_scroll)
+            _draw_transfers(window, transfers, transfer_selected, transfer_scroll, action_message, confirmation)
         elif screen == "settings":
             _draw_settings(
                 window,
@@ -392,13 +425,37 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
                 query += chr(key)
             continue
 
+        if screen == "transfers" and confirmation is not None:
+            if key in (ord("y"), ord("Y")):
+                action_future = asyncio.run_coroutine_threadsafe(
+                    backend.manage_transfer(confirmation, "cancel", confirmed=True), loop)
+                action_message = "Cancelling..."
+                confirmation = None
+            elif key in (27, ord("n"), ord("N")):
+                confirmation = None
+                action_message = "Cancellation dismissed"
+            continue
+
         if key in (ord("q"), ord("Q")):
             stopping = True
         elif screen == "transfers":
             if key in (27, ord("t"), ord("T")):
                 screen = "main"
             elif key in _NAV_KEYS:
-                transfer_selected = _move(key, transfer_selected, max(1, window.getmaxyx()[0] - 5), len(transfers))
+                transfer_selected = _move(key, transfer_selected, _capacity(window.getmaxyx()[0]), len(transfers))
+            elif key in (ord("x"), ord("X"), ord("r"), ord("R")) and transfers and connected:
+                t = transfers[transfer_selected]
+                cancel = key in (ord("x"), ord("X"))
+                if action_future is not None:
+                    action_message = "Previous action still pending"
+                elif t.state not in (CANCEL_STATES if cancel else RETRY_STATES):
+                    action_message = f"Action unavailable for {t.state}"
+                elif cancel:
+                    confirmation = file_key(t)
+                else:
+                    action_future = asyncio.run_coroutine_threadsafe(
+                        backend.manage_transfer(file_key(t), "retry"), loop)
+                    action_message = "Retrying..."
         elif screen == "main" and key in (ord("t"), ord("T")):
             screen = "transfers"
         elif screen == "settings" and key == 27:
