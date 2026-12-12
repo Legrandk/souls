@@ -3,6 +3,9 @@
 from pathlib import Path
 from dataclasses import replace
 from time import monotonic
+from hashlib import sha256
+
+from .config import config_path
 
 from .models import search_hits, transfer_view, file_key, CANCEL_STATES, RETRY_STATES
 
@@ -17,13 +20,20 @@ class SoulseekBackend:
 
     async def start(self) -> None:
         from aioslsk.client import SoulSeekClient
+        from aioslsk.transfer.cache import TransferShelveCache
         from aioslsk.settings import CredentialsSettings, Settings, SharesSettings
 
         settings = Settings(
             credentials=CredentialsSettings(username=self.username, password=self.password),
             shares=SharesSettings(scan_on_start=False, download=str(self.download_dir)),
         )
-        self.client = SoulSeekClient(settings)
+        # Separate accounts so reconnecting cannot restore another user's queue.
+        account = sha256(self.username.encode("utf-8")).hexdigest()
+        cache_dir = config_path().parent / "transfers" / account
+        cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.client = SoulSeekClient(
+            settings, transfer_cache=TransferShelveCache(str(cache_dir))
+        )
         await self.client.start()
         await self.client.login()
 
