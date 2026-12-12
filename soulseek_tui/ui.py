@@ -7,6 +7,7 @@ from concurrent.futures import Future
 from pathlib import Path, PureWindowsPath
 
 from .config import get_password, save_config, set_password
+from .search_filter import normalize_extension, prepare_search
 from .models import SearchHit, TransferView, format_size, format_transfer, short_path, file_key, transfer_group, sorted_transfers, waiting_label, is_stale, CANCEL_STATES, RETRY_STATES
 
 
@@ -89,12 +90,14 @@ def _transfer_line(t: TransferView, width: int) -> str:
     return prefix + short_path(t.filename, width - len(prefix))
 
 
-def _draw(window, status, query, input_mode, hits, selected, transfers, scroll, pending=None):
+def _draw(window, status, query, input_mode, hits, selected, transfers, scroll, pending=None, default_extension='flac', active_extension=''):
     window.erase()
     height, width = window.getmaxyx()
     _write(window, 0, 0, f"Souls  |  {status}", width, curses.A_BOLD)
     prompt = f"Search: {query}_" if input_mode else "/ search  ↑/↓ select  Enter download  t transfers  c config  q quit"
     _write(window, 1, 0, prompt, width)
+    extension = prepare_search(query, default_extension)[1] if input_mode and query.strip() else default_extension if input_mode or not query else active_extension
+    _write(window, 2, 0, f"FILTER: {extension.upper() or 'ALL'}", width, curses.A_BOLD)
     capacity = _capacity(height)
     _write(window, 3, 0, f"SEARCH RESULTS ({len(hits)})  {selected + 1 if hits else 0}/{len(hits)}", width, curses.A_BOLD)
     by_key = {file_key(t): t for t in transfers}
@@ -181,24 +184,25 @@ def _draw_settings(
     editing: bool,
     value: str,
     organize_downloads: bool = True,
+    default_extension: str = 'flac',
 ) -> None:
     window.erase()
     _, width = window.getmaxyx()
     _write(window, 0, 0, f"Souls / Configuration  |  {status}", width, curses.A_BOLD)
-    values = [username, "*" * len(value) if editing and selected == 1 else "stored in Keychain (hidden)", download_dir, "ON" if organize_downloads else "OFF"]
+    values = [username, "*" * len(value) if editing and selected == 1 else "stored in Keychain (hidden)", download_dir, "ON" if organize_downloads else "OFF", default_extension or "OFF (all files)"]
     if editing and selected != 1:
         values[selected] = value
-    labels = ["Soulseek username", "Soulseek password", "Download directory", "Organize downloads by folder"]
+    labels = ["Soulseek username", "Soulseek password", "Download directory", "Organize downloads by folder", "Default file extension"]
     for index, (label, field_value) in enumerate(zip(labels, values)):
         row = 2 + index * 2
         prefix = "> " if index == selected else "  "
         _write(window, row, 0, f"{prefix}{label}", width, curses.A_BOLD if index == selected else 0)
         _write(window, row + 1, 2, field_value, width - 2)
     if editing:
-        _write(window, 11, 0, "Type a value, Enter to apply, Esc to cancel", width)
+        _write(window, 13, 0, "Type a value, Enter to apply, Esc to cancel", width)
     else:
-        _write(window, 11, 0, "↑/↓ select   Enter/e edit or toggle   s save account and reconnect   Esc return", width)
-        _write(window, 13, 0, "Password changes are stored in the system Keychain.", width)
+        _write(window, 13, 0, "↑/↓ select   Enter/e edit or toggle   s save account and reconnect   Esc return", width)
+        _write(window, 15, 0, "Password changes are stored in the system Keychain.", width)
     window.refresh()
 
 
@@ -245,6 +249,7 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
     _init_colors()
     status = "Connecting"
     query = ""
+    active_extension = ''
     input_mode = False
     hits: list[SearchHit] = []
     transfers: list[TransferView] = []
@@ -382,9 +387,10 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
                 settings_editing,
                 settings_value,
                 backend.organize_downloads,
+                backend.default_extension,
             )
         else:
-            _draw(window, status, query, input_mode, hits, selected, transfers, scroll, pending)
+            _draw(window, status, query, input_mode, hits, selected, transfers, scroll, pending, backend.default_extension, active_extension)
         try:
             raw_key = window.get_wch()
             key = ord(raw_key) if isinstance(raw_key, str) else raw_key
@@ -403,6 +409,15 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
                     settings_password = settings_value
                     status = "Password updated; save account to reconnect"
                     settings_editing = False
+                elif settings_selected == 4:
+                    try:
+                        extension = normalize_extension(settings_value)
+                        save_config(backend.username, backend.download_dir, default_extension=extension)
+                        backend.default_extension = extension
+                        status = "Default extension saved"
+                        settings_editing = False
+                    except (ValueError, OSError) as exc:
+                        status = str(exc)
                 elif settings_value.strip():
                     settings_future = asyncio.run_coroutine_threadsafe(
                         _save_download_dir(backend, settings_value.strip()), loop
@@ -426,6 +441,7 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
                 input_mode = False
                 if term:
                     query = term
+                    active_extension = prepare_search(term, backend.default_extension)[1]
                     hits = []
                     selected = scroll = 0
                     request = None
@@ -485,7 +501,7 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
         elif screen == "settings" and key in (curses.KEY_UP, ord("k")):
             settings_selected = max(0, settings_selected - 1)
         elif screen == "settings" and key in (curses.KEY_DOWN, ord("j")):
-            settings_selected = min(3, settings_selected + 1)
+            settings_selected = min(4, settings_selected + 1)
         elif screen == "settings" and key in (10, 13, ord("e"), ord("E")) and settings_future is None and organize_future is None and account_future is None:
             if settings_selected == 3:
                 organize_future = asyncio.run_coroutine_threadsafe(
@@ -495,7 +511,7 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
             settings_value = (
                 settings_username
                 if settings_selected == 0
-                else str(backend.download_dir) if settings_selected == 2 else ""
+                else str(backend.download_dir) if settings_selected == 2 else backend.default_extension if settings_selected == 4 else ""
             )
         elif screen == "settings" and key in (ord("s"), ord("S")) and account_future is None:
             if start_future is not None:
