@@ -24,6 +24,12 @@ class TransferView:
     transferred: int
     filesize: int | None
     speed: float
+    queue_position: int | None = None
+    attempts: int | None = None
+    reason: str | None = None
+    local_path: str | None = None
+    waiting_seconds: float | None = None
+    remotely_queued: bool | None = None
 
 
 def format_size(size: int | None) -> str:
@@ -67,6 +73,11 @@ def transfer_view(transfer: object) -> TransferView:
         transferred=snapshot.bytes_transfered,
         filesize=transfer.filesize,
         speed=snapshot.speed,
+        queue_position=getattr(transfer, 'place_in_queue', None),
+        attempts=getattr(transfer, 'queue_attempts', None),
+        reason=getattr(transfer, 'fail_reason', None) or getattr(transfer, 'abort_reason', None),
+        local_path=getattr(transfer, 'local_path', None),
+        remotely_queued=getattr(transfer, 'remotely_queued', None),
     )
 
 
@@ -106,10 +117,31 @@ def file_key(item: SearchHit | TransferView) -> tuple[str, str]:
 def transfer_group(state: str) -> str:
     if state in ("COMPLETE", "COMPLETED"):
         return "completed"
-    if state in ("FAILED", "ABORTED", "CANCELLED", "CANCELED", "INCOMPLETE"):
+    if state in ("FAILED", "INCOMPLETE"):
         return "failed"
     if state in ("DOWNLOADING", "UPLOADING", "INITIALIZING"):
         return "active"
     if state in ("QUEUED", "VIRGIN", "NEW", "PENDING"):
         return "queued"
+    if state in ("PAUSED", "ABORTED", "CANCELLED", "CANCELED"):
+        return "stopped"
     return "other"
+
+CANCEL_STATES = frozenset(("QUEUED", "INITIALIZING", "DOWNLOADING", "INCOMPLETE", "PAUSED"))
+RETRY_STATES = frozenset(("QUEUED", "FAILED", "INCOMPLETE", "ABORTED", "PAUSED"))
+
+
+def sorted_transfers(transfers):
+    order = {"active": 0, "queued": 1, "failed": 2, "stopped": 3, "other": 4, "completed": 5}
+    return sorted(transfers, key=lambda t: order[transfer_group(t.state)])
+
+
+def waiting_label(seconds):
+    if seconds is None:
+        return "Unknown"
+    minutes = max(0, int(seconds // 60))
+    return f"{minutes // 60}h {minutes % 60:02d}m (observed)"
+
+
+def is_stale(t):
+    return t.state == "QUEUED" and t.waiting_seconds is not None and t.waiting_seconds >= 12 * 3600
