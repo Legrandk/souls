@@ -135,16 +135,16 @@ def _draw(window, status, query, input_mode, hits, selected, transfers, scroll, 
     window.refresh()
 
 
-def _draw_transfers(window, transfers, selected, scroll, message="", confirmation=None):
+def _draw_transfers(window, transfers, selected, scroll, message="", confirmation=None, marked=None):
     window.erase()
     height, width = window.getmaxyx()
     _write(window, 0, 0, f"Souls / TRANSFERS ({len(transfers)})", width, curses.A_BOLD)
-    _write(window, 1, 0, "↑/↓ select  PgUp/PgDn  Home/End  x cancel  r retry  / search  Esc/t back  q quit", width)
-    _write(window, 2, 0, _summary(transfers), width)
+    _write(window, 1, 0, "↑/↓ select  PgUp/PgDn  Home/End  Space mark  x cancel  r retry  / search  Esc/t back  q quit", width)
+    _write(window, 2, 0, _summary(transfers) + f"  |  {len(marked or ())} marked", width)
     capacity = _capacity(height)
     for index, t in enumerate(transfers[scroll:scroll + capacity]):
         current = scroll + index == selected
-        prefix = ("> " if current else "  ") + ("STALE " if is_stale(t) else "")
+        prefix = (">" if current else " ") + ("* " if file_key(t) in (marked or ()) else "  ") + ("STALE " if is_stale(t) else "")
         _write(window, 4 + index, 0, prefix + _transfer_line(t, width - len(prefix) - 1),
                width, _state_attr(t.state) | (curses.A_REVERSE if current else 0))
     if not transfers:
@@ -169,7 +169,7 @@ def _draw_transfers(window, transfers, selected, scroll, message="", confirmatio
             _write(window, row + offset, 0, line, width, _state_attr(t.state) if offset == 4 else 0)
     footer = f"{selected + 1 if transfers else 0}/{len(transfers)}  {message}"
     if confirmation:
-        footer = f"Cancel {PureWindowsPath(confirmation[1]).name}? Partial data may be deleted. y confirm / Esc no"
+        footer = f"Cancel {len(confirmation)} transfer(s)? Partial data may be deleted. y confirm / Esc no"
     _write(window, height - 1, 0, footer, width, curses.A_BOLD)
     window.refresh()
 
@@ -261,6 +261,9 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
     action_future = None
     action_message = ""
     confirmation = None
+    marked = set()
+    cancel_anchor = None
+    cancelled_keys = set()
     request = None
     search_future: Future | None = None
     read_future: Future | None = None
@@ -322,7 +325,16 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
             try:
                 old_key = file_key(transfers[transfer_selected]) if transfers and transfer_selected < len(transfers) else None
                 transfers = sorted_transfers(transfer_future.result())
-                if old_key is not None:
+                marked.intersection_update(file_key(t) for t in transfers if t.state in CANCEL_STATES)
+                if cancel_anchor is not None:
+                    # Keep the row, not the identity, until the cancelled items leave their old group.
+                    transfer_selected = cancel_anchor
+                    if action_future is None and not any(
+                        file_key(t) in cancelled_keys and t.state in CANCEL_STATES for t in transfers
+                    ):
+                        cancel_anchor = None
+                        cancelled_keys.clear()
+                elif old_key is not None:
                     transfer_selected = next((i for i, t in enumerate(transfers) if file_key(t) == old_key), transfer_selected)
                 pending.difference_update(file_key(t) for t in transfers)
             except Exception as exc:
@@ -331,11 +343,21 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
             transfer_future = None
         if action_future is not None and action_future.done():
             try:
-                action_future.result()
-                action_message = "Transfer updated"
+                result = action_future.result()
+                if result is not None:
+                    succeeded, errors = result
+                    marked.difference_update(succeeded)
+                    cancelled_keys = set(succeeded)
+                    action_message = f"Cancelled {len(succeeded)} transfer(s)"
+                    if errors:
+                        action_message += f"; {len(errors)} failed: {errors[0]}"
+                else:
+                    action_message = "Transfer updated"
                 transfer_refresh_at = 0
             except Exception as exc:
                 action_message = f"Transfer action failed: {exc}"
+                cancel_anchor = None
+                cancelled_keys.clear()
             action_future = None
         if download_future is not None and download_future.done():
             try:
@@ -375,7 +397,7 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
         selected, scroll = _viewport(selected, scroll, len(hits), _capacity(height))
         transfer_selected, transfer_scroll = _viewport(transfer_selected, transfer_scroll, len(transfers), _capacity(height))
         if screen == "transfers":
-            _draw_transfers(window, transfers, transfer_selected, transfer_scroll, action_message, confirmation)
+            _draw_transfers(window, transfers, transfer_selected, transfer_scroll, action_message, confirmation, marked)
         elif screen == "settings":
             _draw_settings(
                 window,
@@ -459,8 +481,10 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
 
         if screen == "transfers" and confirmation is not None:
             if key in (ord("y"), ord("Y")):
+                cancel_anchor = transfer_selected
+                cancelled_keys = set(confirmation)
                 action_future = asyncio.run_coroutine_threadsafe(
-                    backend.manage_transfer(confirmation, "cancel", confirmed=True), loop)
+                    backend.cancel_many(confirmation), loop)
                 action_message = "Cancelling..."
                 confirmation = None
             elif key in (27, ord("n"), ord("N")):
@@ -478,17 +502,35 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
                     query = ""
             elif key in (27, ord("t"), ord("T")):
                 screen = "main"
+            elif key == ord(" ") and transfers:
+                t = transfers[transfer_selected]
+                identity = file_key(t)
+                if identity in marked:
+                    marked.remove(identity)
+                elif t.state in CANCEL_STATES:
+                    marked.add(identity)
+                else:
+                    action_message = f"Cannot mark {t.state} for cancellation"
             elif key in _NAV_KEYS:
+                if action_future is not None and cancel_anchor is not None:
+                    continue
                 transfer_selected = _move(key, transfer_selected, _capacity(window.getmaxyx()[0]), len(transfers))
             elif key in (ord("x"), ord("X"), ord("r"), ord("R")) and transfers and connected:
                 t = transfers[transfer_selected]
                 cancel = key in (ord("x"), ord("X"))
                 if action_future is not None:
                     action_message = "Previous action still pending"
-                elif t.state not in (CANCEL_STATES if cancel else RETRY_STATES):
-                    action_message = f"Action unavailable for {t.state}"
                 elif cancel:
-                    confirmation = file_key(t)
+                    targets = tuple(file_key(item) for item in transfers
+                                    if file_key(item) in marked and item.state in CANCEL_STATES)
+                    if targets:
+                        confirmation = targets
+                    elif t.state in CANCEL_STATES:
+                        confirmation = (file_key(t),)
+                    else:
+                        action_message = f"Action unavailable for {t.state}"
+                elif t.state not in RETRY_STATES:
+                    action_message = f"Action unavailable for {t.state}"
                 else:
                     action_future = asyncio.run_coroutine_threadsafe(
                         backend.manage_transfer(file_key(t), "retry"), loop)
@@ -522,6 +564,9 @@ def run_curses(window, backend, loop: asyncio.AbstractEventLoop) -> None:
                 hits = []
                 transfers = []
                 pending.clear()
+                marked.clear()
+                cancel_anchor = None
+                cancelled_keys.clear()
                 status = "Saving credentials and reconnecting..."
                 account_future = asyncio.run_coroutine_threadsafe(
                     _save_credentials(backend, settings_username, settings_password), loop
