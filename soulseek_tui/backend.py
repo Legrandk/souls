@@ -4,6 +4,7 @@ from pathlib import Path
 from dataclasses import replace
 from time import monotonic
 from hashlib import sha256
+import logging
 
 from .config import config_path, load_config
 from .search_filter import normalize_extension, prepare_search, filter_hits
@@ -60,9 +61,33 @@ class SoulseekBackend:
 
     async def close(self) -> None:
         if self.client is not None:
-            await self.client.stop()
-            self.client = None
+            try:
+                await self.clear_completed()
+            finally:
+                await self.client.stop()
+                self.client = None
         self._queued_since.clear()
+
+    async def clear_completed(self):
+        manager = self.client.transfers
+        for transfer in list(manager.get_downloads()):
+            if transfer_view(transfer).state in ("COMPLETE", "COMPLETED"):
+                try:
+                    # CompleteState cannot abort; remove only forgets its record.
+                    await manager.remove(transfer)
+                except Exception:
+                    logging.getLogger(__name__).exception("Could not clear completed transfer")
+
+    async def cancel_many(self, identities):
+        """Cancel each item independently; report failures without stopping the batch."""
+        succeeded, errors = [], []
+        for identity in identities:
+            try:
+                await self.manage_transfer(identity, "cancel", confirmed=True)
+                succeeded.append(identity)
+            except Exception as exc:
+                errors.append(f"{identity[0]}: {exc}")
+        return succeeded, errors
 
     async def search(self, query: str):
         query, extension = prepare_search(query, self.default_extension)
