@@ -64,3 +64,7 @@ By default, new destination paths include the final remote directory (for exampl
 ### Default search extension
 
 The default extension is `flac`. Change **Default file extension** in Configuration, or clear it to search all formats. Souls appends the default to network searches and checks the actual file suffix locally. A common extension at the end of the query (such as `mp3` or `jpg`) overrides the default; for any custom extension use `.ext` as the final token. The filter is fixed when the search is submitted.
+
+### Transfer selection and history
+
+Press Space to mark or unmark cancellable transfers. Press `x` to cancel all marked transfers (or the current one if none are marked), then `y` to confirm. Partial downloads may be deleted by cancellation. The cursor stays at the same list index after cancellation rather than following the aborted transfer. On clean shutdown, completed transfer records are removed before the cache is saved; completed files remain on disk. Pending and other non-completed records are retained.
