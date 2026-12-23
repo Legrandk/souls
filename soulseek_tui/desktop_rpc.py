@@ -63,13 +63,18 @@ class DesktopRPC:
             query = p["query"].strip()
             if not query:
                 raise ValueError("Search required")
+            await self.stop_search()
             self.request = await b.search(query)
             self.hits.clear()
             return True
+        if method == "stop_search":
+            await self.stop_search()
+            return [asdict(h) for h in self.hits.values()]
         if method == "results":
-            hits = await b.read_search(self.request) if self.request is not None else []
-            self.hits = {file_key(h): h for h in hits}
-            return [asdict(h) for h in hits]
+            if self.request is not None:
+                hits = await b.read_search(self.request)
+                self.hits = {file_key(h): h for h in hits}
+            return [asdict(h) for h in self.hits.values()]
         if method == "transfers":
             return [asdict(t) for t in sorted_transfers(await b.downloads())]
         if method == "download":
@@ -90,6 +95,20 @@ class DesktopRPC:
             await b.manage_transfer(tuple(p["key"]), "retry")
             return True
         raise ValueError("Unknown method")
+
+    async def stop_search(self):
+        if self.request is None:
+            return
+        request = self.request
+        manager = self.backend.client.searches
+        if request.ticket in manager.requests:
+            # Stop the expiry timer too: its callback expects the ticket to exist.
+            if request.timer is not None:
+                request.timer.cancel()
+            manager.remove_request(request)
+        hits = await self.backend.read_search(request)
+        self.hits = {file_key(h): h for h in hits}
+        self.request = None
 
     async def close(self):
         if self.backend is not None:
