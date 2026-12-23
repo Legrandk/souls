@@ -33,7 +33,7 @@ function rpc(method:string,params:unknown={}):Promise<unknown>{
     child.stdin.write(JSON.stringify({id,method,params})+'\n');
   });
 }
-const allowed=new Set(['settings','connect','search','results','transfers','download','cancel','retry']);
+const allowed=new Set(['settings','connect','search','stop_search','results','transfers','download','cancel','retry']);
 if(!app.requestSingleInstanceLock()){app.quit()}else{
   app.on('second-instance',()=>window?.focus());
   app.whenReady().then(()=>{
