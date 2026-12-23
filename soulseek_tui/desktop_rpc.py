@@ -1,0 +1,120 @@
+"""Local JSON-lines bridge for the Electron desktop client."""
+import asyncio
+import json
+import sys
+from dataclasses import asdict
+from pathlib import Path
+from .backend import SoulseekBackend
+from .config import load_config, save_config, get_password, set_password, configure_logging
+from .models import file_key, sorted_transfers
+from .search_filter import normalize_extension
+
+class DesktopRPC:
+    def __init__(self):
+        self.backend = None
+        self.request = None
+        self.hits = {}
+
+    async def dispatch(self, method, p):
+        if method == "settings":
+            c = load_config()
+            return dict(username=c.get("username", ""), download_dir=c.get("download_dir", str(Path.home() / "Downloads" / "souls")), default_extension=c.get("default_extension", "flac"), organize_downloads=c.get("organize_downloads", True), connected=self.backend is not None)
+        if method == "connect":
+            username = p["username"].strip()
+            if not username:
+                raise ValueError("Username required")
+            password = p.get("password")
+            if not password:
+                try:
+                    password = get_password(username)
+                except Exception:
+                    pass
+            if not password:
+                raise ValueError("Password required")
+            directory = Path(p["download_dir"]).expanduser()
+            if not p["download_dir"].strip():
+                raise ValueError("Download directory required")
+            extension = normalize_extension(p.get("default_extension", "flac"))
+            directory.mkdir(parents=True, exist_ok=True)
+            await self.close()
+            candidate = SoulseekBackend(username, password, directory)
+            candidate.default_extension = extension
+            candidate.organize_downloads = bool(p.get("organize_downloads", True))
+            try:
+                await candidate.start()
+                save_config(username, directory, candidate.organize_downloads, extension)
+            except Exception:
+                await candidate.close()
+                raise
+            self.backend = candidate
+            saved = True
+            try:
+                set_password(username, password)
+            except Exception:
+                saved = False
+            return {"connected": True, "password_saved": saved}
+        if method == "shutdown":
+            await self.close()
+            return True
+        b = self.backend
+        if b is None:
+            raise ValueError("Connect in Settings first")
+        if method == "search":
+            query = p["query"].strip()
+            if not query:
+                raise ValueError("Search required")
+            self.request = await b.search(query)
+            self.hits.clear()
+            return True
+        if method == "results":
+            hits = await b.read_search(self.request) if self.request is not None else []
+            self.hits = {file_key(h): h for h in hits}
+            return [asdict(h) for h in hits]
+        if method == "transfers":
+            return [asdict(t) for t in sorted_transfers(await b.downloads())]
+        if method == "download":
+            existing = {file_key(t) for t in await b.downloads()}
+            count = 0
+            for key in map(tuple, p["keys"]):
+                if key not in self.hits or key in existing:
+                    continue
+                await b.download(self.hits[key])
+                existing.add(key)
+                count += 1
+            return count
+        if method == "cancel":
+            if p.get("confirmed") is not True:
+                raise ValueError("Confirmation required")
+            return await b.cancel_many([tuple(k) for k in p["keys"]])
+        if method == "retry":
+            await b.manage_transfer(tuple(p["key"]), "retry")
+            return True
+        raise ValueError("Unknown method")
+
+    async def close(self):
+        if self.backend is not None:
+            await self.backend.close()
+            self.backend = None
+        self.request = None
+        self.hits.clear()
+
+async def main():
+    configure_logging()
+    rpc = DesktopRPC()
+    try:
+        while line := await asyncio.to_thread(sys.stdin.readline):
+            request = {}
+            try:
+                request = json.loads(line)
+                result = await rpc.dispatch(request["method"], request.get("params", {}))
+                response = {"id": request["id"], "result": result}
+            except Exception as exc:
+                response = {"id": request.get("id"), "error": str(exc)}
+            print(json.dumps(response, default=str), flush=True)
+            if request.get("method") == "shutdown":
+                break
+    finally:
+        await rpc.close()
+
+if __name__ == "__main__":
+    asyncio.run(main())
