@@ -79,14 +79,22 @@ class DesktopRPC:
             return [asdict(t) for t in sorted_transfers(await b.downloads())]
         if method == "download":
             existing = {file_key(t) for t in await b.downloads()}
-            count = 0
-            for key in map(tuple, p["keys"]):
-                if key not in self.hits or key in existing:
+            accepted, duplicates, failed = [], [], []
+            for key in dict.fromkeys(map(tuple, p["keys"])):
+                if key in existing:
+                    duplicates.append(key)
                     continue
-                await b.download(self.hits[key])
+                if key not in self.hits:
+                    failed.append({"key": key, "error": "Search result no longer available"})
+                    continue
+                try:
+                    await b.download(self.hits[key])
+                except Exception as exc:
+                    failed.append({"key": key, "error": str(exc)})
+                    continue
                 existing.add(key)
-                count += 1
-            return count
+                accepted.append(key)
+            return {"accepted": accepted, "duplicates": duplicates, "failed": failed}
         if method == "cancel":
             if p.get("confirmed") is not True:
                 raise ValueError("Confirmation required")
