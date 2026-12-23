@@ -18,8 +18,20 @@ class DesktopRPCTests(unittest.IsolatedAsyncioTestCase):
         results = await rpc.dispatch("results", {})
         self.assertEqual(results[0]["filename"], hit.filename)
         keys = [[hit.username, hit.filename]] * 2
-        self.assertEqual(await rpc.dispatch("download", {"keys": keys}), 1)
+        self.assertEqual(await rpc.dispatch("download", {"keys": keys}), {"accepted": [(hit.username, hit.filename)], "duplicates": [], "failed": []})
         rpc.backend.download.assert_awaited_once_with(hit)
+
+    async def test_download_reports_partial_failure(self):
+        rpc = DesktopRPC()
+        first = SearchHit("peer", "first.flac", 10)
+        second = SearchHit("peer", "second.flac", 10)
+        rpc.hits = {(h.username, h.filename): h for h in (first, second)}
+        rpc.backend = AsyncMock()
+        rpc.backend.downloads.return_value = []
+        rpc.backend.download.side_effect = [RuntimeError("queue unavailable"), None]
+        result = await rpc.dispatch("download", {"keys": [["peer", "first.flac"], ["peer", "second.flac"]]})
+        self.assertEqual(result["accepted"], [("peer", "second.flac")])
+        self.assertEqual(result["failed"], [{"key": ("peer", "first.flac"), "error": "queue unavailable"}])
 
     async def test_cancel_requires_confirmation(self):
         rpc = DesktopRPC()
