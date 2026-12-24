@@ -1,0 +1,58 @@
+name: Build macOS beta
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'desktop-v*'
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x64
+          - runner: macos-15
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: ${{ matrix.arch }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          architecture: ${{ matrix.arch }}
+      - name: Install Python dependencies
+        run: python -m pip install . 'pyinstaller>=6,<7'
+      - name: Bundle backend
+        run: |
+          python -m PyInstaller --clean --noconfirm --onefile --name souls-backend --collect-all aioslsk --collect-all keyring --copy-metadata keyring --distpath desktop/backend-bin desktop/backend_entry.py
+          file desktop/backend-bin/souls-backend
+          printf '%s\n' '{"id":1,"method":"settings"}' '{"id":2,"method":"shutdown"}' | desktop/backend-bin/souls-backend > backend-smoke.jsonl
+          python -c 'import json; r=[json.loads(l) for l in open("backend-smoke.jsonl")]; assert len(r)==2 and "result" in r[0] and r[1].get("result") is True, r'
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm install
+      - name: Typecheck and package
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm run typecheck
+          npm run package:mac -- --${{ matrix.arch }}
+      - name: Verify installer and checksums
+        working-directory: desktop/release
+        run: |
+          for f in *.dmg; do hdiutil verify "$f"; shasum -a 256 "$f" > "$f.sha256"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Souls-mac-${{ matrix.arch }}
+          path: |
+            desktop/release/*.dmg
+            desktop/release/*.dmg.sha256
+          if-no-files-found: error
