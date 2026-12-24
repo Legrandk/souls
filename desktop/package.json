@@ -1,20 +1,21 @@
 {
   "name": "souls-desktop",
-  "version": "0.1.0",
+  "version": "0.1.0-beta.1",
   "private": true,
   "main": "dist-main/main.js",
   "scripts": {
     "dev": "npm run build && electron .",
     "build": "tsc -p tsconfig.main.json && vite build",
     "typecheck": "tsc --noEmit",
-    "package": "npm run build && electron-builder"
+    "package": "npm run build && electron-builder",
+    "package:mac": "npm run build && electron-builder --mac --publish never"
   },
   "dependencies": {
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
-    "electron": "^40.0.0",
+    "electron": "44.13.3",
     "electron-builder": "^26.0.0",
     "typescript": "^5.8.0",
     "vite": "^6.0.0",
@@ -37,13 +38,19 @@
       }
     ],
     "mac": {
-      "target": "dmg"
+      "target": "dmg",
+      "artifactName": "Souls-${version}-mac-${arch}.${ext}",
+      "minimumSystemVersion": "13.0",
+      "identity": null
     },
     "win": {
       "target": "nsis"
     },
     "linux": {
       "target": "AppImage"
+    },
+    "directories": {
+      "output": "release"
     }
   }
 }
