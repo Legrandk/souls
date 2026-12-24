@@ -26,3 +26,11 @@ Use the Windows virtual environment executable on Windows. The backend executabl
 
 ## Validation
 `npm run typecheck`, `npm run build`, and from the repository root `python -m unittest discover -s tests -v`. Real login, search, download, restart persistence and native builds must be verified manually. The Electron version must be reviewed against currently supported security releases before distribution; Big Sur is not supported by this baseline.
+
+## macOS beta release
+
+The release runtime is Electron 44.13.3 and requires macOS 13 or later. Big Sur development remains local-only with Electron 37 (unsupported; do not redistribute). Do not commit the local legacy dependency lockfile.
+
+The native macOS build workflow is `.github/workflows/desktop-macos.yml`. Push a tag matching `desktop-v*` from the exact commit to release, with its version matching desktop/package.json. The two jobs build Python and Electron natively on Intel and Apple Silicon, smoke-test the packaged backend, typecheck the renderer, create DMGs, verify their disk images and upload checksums. Download the artifacts from Actions and test the actual DMGs on their target architectures before manually publishing a GitHub pre-release. No credentials or local transfer caches are bundled.
+
+The beta is not Developer ID signed or notarized. Gatekeeper may reject it; do not disable system security or distribute it as a stable app. Developer ID signing and notarization are required for normal public distribution. The minimum OS setting is not a substitute for testing on that OS.
