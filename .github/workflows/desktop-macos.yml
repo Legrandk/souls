@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     tags:
-      - 'desktop-v*'
+      - 'v*'
 permissions:
   contents: read
 jobs:
