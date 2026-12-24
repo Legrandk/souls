@@ -6,7 +6,7 @@ from dataclasses import asdict
 from pathlib import Path
 from .backend import SoulseekBackend
 from .config import load_config, save_config, get_password, set_password, configure_logging
-from .models import file_key, sorted_transfers
+from .models import file_key, sorted_transfers, transfer_view, CANCEL_STATES
 from .search_filter import normalize_extension
 
 class DesktopRPC:
@@ -42,6 +42,7 @@ class DesktopRPC:
             candidate.organize_downloads = bool(p.get("organize_downloads", True))
             try:
                 await candidate.start()
+                await candidate.clear_completed()
                 save_config(username, directory, candidate.organize_downloads, extension)
             except Exception:
                 await candidate.close()
@@ -98,7 +99,25 @@ class DesktopRPC:
         if method == "cancel":
             if p.get("confirmed") is not True:
                 raise ValueError("Confirmation required")
-            return await b.cancel_many([tuple(k) for k in p["keys"]])
+            manager = b.client.transfers
+            removed, errors = [], []
+            for key in dict.fromkeys(map(tuple, p["keys"])):
+                try:
+                    transfer = next((t for t in manager.get_downloads()
+                                     if (t.username, t.remote_path) == key), None)
+                    if transfer is None:
+                        raise ValueError("Transfer no longer exists")
+                    state = transfer_view(transfer).state
+                    if state in CANCEL_STATES:
+                        await b.manage_transfer(key, "cancel", confirmed=True)
+                    elif state not in ("COMPLETE", "COMPLETED", "ABORTED", "FAILED", "CANCELLED", "CANCELED"):
+                        raise ValueError(f"Cannot remove {state}")
+                    # Completed records cannot be aborted; their files stay on disk.
+                    await manager.remove(transfer)
+                    removed.append(key)
+                except Exception as exc:
+                    errors.append(f"{key[0]}: {exc}")
+            return removed, errors
         if method == "retry":
             await b.manage_transfer(tuple(p["key"]), "retry")
             return True
