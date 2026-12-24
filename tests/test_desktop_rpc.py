@@ -1,5 +1,6 @@
 import unittest
 from unittest.mock import AsyncMock
+from types import SimpleNamespace
 from soulseek_tui.desktop_rpc import DesktopRPC
 from soulseek_tui.models import SearchHit
 
@@ -38,7 +39,32 @@ class DesktopRPCTests(unittest.IsolatedAsyncioTestCase):
         rpc.backend = AsyncMock()
         with self.assertRaisesRegex(ValueError, "Confirmation"):
             await rpc.dispatch("cancel", {"keys": []})
-        rpc.backend.cancel_many.assert_not_awaited()
+        rpc.backend.manage_transfer.assert_not_awaited()
+
+    async def test_cancel_removes_transfer(self):
+        rpc = DesktopRPC()
+        rpc.backend = AsyncMock()
+        transfer = SimpleNamespace(username="peer", remote_path="track.flac", filesize=10,
+            progress_snapshot=SimpleNamespace(state="QUEUED", bytes_transfered=0, speed=0))
+        manager = SimpleNamespace(get_downloads=lambda: [transfer], remove=AsyncMock())
+        rpc.backend.client = SimpleNamespace(transfers=manager)
+        result = await rpc.dispatch("cancel", {"keys": [["peer", "track.flac"]], "confirmed": True})
+        self.assertEqual(result, ([("peer", "track.flac")], []))
+        rpc.backend.manage_transfer.assert_awaited_once_with(("peer", "track.flac"), "cancel", confirmed=True)
+        manager.remove.assert_awaited_once_with(transfer)
+
+    async def test_failed_cancel_keeps_transfer(self):
+        rpc = DesktopRPC()
+        rpc.backend = AsyncMock()
+        transfer = SimpleNamespace(username="peer", remote_path="track.flac", filesize=10,
+            progress_snapshot=SimpleNamespace(state="QUEUED", bytes_transfered=0, speed=0))
+        manager = SimpleNamespace(get_downloads=lambda: [transfer], remove=AsyncMock())
+        rpc.backend.client = SimpleNamespace(transfers=manager)
+        rpc.backend.manage_transfer.side_effect = RuntimeError("cancel failed")
+        removed, errors = await rpc.dispatch("cancel", {"keys": [["peer", "track.flac"]], "confirmed": True})
+        self.assertEqual(removed, [])
+        self.assertEqual(len(errors), 1)
+        manager.remove.assert_not_awaited()
 
     async def test_shutdown(self):
         rpc = DesktopRPC()
